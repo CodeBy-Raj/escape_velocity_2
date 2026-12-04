@@ -49,5 +49,4 @@ A Windows desktop meeting companion that captures microphone and system audio, d
 ## Attribution
 - System audio loopback on Windows powered by [alectrocute/electron-audio-loopback](https://github.com/alectrocute/electron-audio-loopback).
 - Local streaming speech recognition powered by [Sherpa-ONNX](https://github.com/k2-fsa/sherpa-onnx).
-- Architectural inspiration from [Yogurt](https://github.com/frigadehq/yogurt) and [Meetily](https://github.com/Zackriya-Solutions/meetily).
 
