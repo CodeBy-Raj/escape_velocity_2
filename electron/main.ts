@@ -40,7 +40,12 @@ import {
   stopTranscriptionSession,
   stopTranscriptionQueue,
 } from './transcription/queue'
+import { exportSessionMarkdown } from './export'
+import { pushSessionToCrm } from './crmConnector'
+import { startMeetingDetector } from './meetingDetector'
+import { getSettings, loadSettings, saveSettings } from './settings'
 import type {
+  AppSettings,
   AudioChunkPayload,
   AudioLevelPayload,
   EngineStatus,
@@ -53,12 +58,14 @@ const envFilePath = join(app.getAppPath(), '.env')
 if (existsSync(envFilePath)) {
   loadEnvFile(envFilePath)
 }
+const envDeepgramApiKey = process.env.DEEPGRAM_API_KEY ?? ''
 
 initMain()
 
 let mainWindow: BrowserWindow | null = null
 let overlayWindow: BrowserWindow | null = null
 let tray: Tray | null = null
+let stopMeetingDetector: (() => void) | null = null
 let recordingState: RecordingState = 'idle'
 let isQuitting = false
 let quitAfterStop = false
@@ -105,7 +112,7 @@ function setRecordingState(state: RecordingState, actionChannel?: string) {
   updateTrayMenu()
 }
 
-async function startRecording() {
+async function startRecording(appDetected?: string) {
   if (recordingState !== 'idle' || activeSessionId) {
     return
   }
@@ -119,6 +126,7 @@ async function startRecording() {
       startedAt,
       micWavPath: join(app.getPath('userData'), 'sessions', sessionId, 'mic.wav'),
       systemWavPath: join(app.getPath('userData'), 'sessions', sessionId, 'system.wav'),
+      appDetected: appDetected ?? null,
       mode: getCurrentEngineStatus().mode,
     })
     sendToWindows('sessions:changed')
@@ -222,6 +230,23 @@ function showLibrary() {
   mainWindow.focus()
 }
 
+function showOverlay() {
+  if (!overlayWindow || overlayWindow.isDestroyed()) {
+    overlayWindow = createOverlayWindow()
+    publishInitialState(overlayWindow)
+    overlayWindow.once('ready-to-show', () => {
+      overlayWindow?.show()
+      overlayWindow?.focus()
+    })
+    overlayWindow.on('closed', () => {
+      overlayWindow = null
+    })
+    return
+  }
+  overlayWindow.show()
+  overlayWindow.focus()
+}
+
 function toggleOverlay() {
   if (!overlayWindow || overlayWindow.isDestroyed()) {
     overlayWindow = createOverlayWindow()
@@ -319,6 +344,36 @@ function registerIpcHandlers() {
     sendToWindows('sessions:changed')
   })
   ipcMain.handle('sessions:search', (_event, query: string) => searchSessions(query))
+  ipcMain.handle('session:export-md', async (_event, id: string) => {
+    const session = getDatabaseSession(id)
+    if (!session) {
+      throw new Error('Meeting session not found.')
+    }
+    return exportSessionMarkdown(session, mainWindow)
+  })
+  ipcMain.handle('session:push-crm', async (_event, id: string) => {
+    const session = getDatabaseSession(id)
+    if (!session) {
+      throw new Error('Meeting session not found.')
+    }
+    return pushSessionToCrm(session, getSettings().crmWebhookUrl)
+  })
+  ipcMain.handle('settings:get', () => getSettings())
+  ipcMain.handle('settings:save', async (_event, input: Partial<AppSettings>) => {
+    const previous = getSettings()
+    const updated = saveSettings(input)
+    if (updated.deepgramApiKey) {
+      process.env.DEEPGRAM_API_KEY = updated.deepgramApiKey
+    } else if (envDeepgramApiKey) {
+      process.env.DEEPGRAM_API_KEY = envDeepgramApiKey
+    } else {
+      delete process.env.DEEPGRAM_API_KEY
+    }
+    if (updated.mode !== previous.mode || (updated.mode === 'cloud' && updated.deepgramApiKey !== previous.deepgramApiKey)) {
+      await changeTranscriptionMode(updated.mode)
+    }
+    return updated
+  })
   ipcMain.handle('sessions:delete', (_event, id: string) => {
     if (id === activeSessionId) {
       throw new Error('Stop the active recording before deleting this meeting.')
@@ -384,6 +439,10 @@ function registerShortcuts() {
 }
 
 app.whenReady().then(() => {
+  const initialSettings = loadSettings()
+  if (initialSettings.deepgramApiKey) {
+    process.env.DEEPGRAM_API_KEY = initialSettings.deepgramApiKey
+  }
   initDatabase()
   mainWindow = createMainWindow()
   publishInitialState(mainWindow)
@@ -428,6 +487,17 @@ app.whenReady().then(() => {
     sendToWindows('engine:status', status)
     sendToWindows('engine:mode', status.mode)
   })
+  if (initialSettings.mode === 'cloud') {
+    void changeTranscriptionMode('cloud')
+  }
+  stopMeetingDetector = startMeetingDetector({
+    getRecordingState: () => recordingState,
+    isAutoDetectEnabled: () => getSettings().autoDetect,
+    onDetectedClick: (appName) => {
+      showOverlay()
+      void startRecording(appName).catch(reportAudioError)
+    },
+  })
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       showLibrary()
@@ -438,6 +508,8 @@ app.whenReady().then(() => {
 })
 
 app.on('will-quit', () => {
+  stopMeetingDetector?.()
+  stopMeetingDetector = null
   globalShortcut.unregisterAll()
   stopTranscriptionQueue()
   closeDatabase()

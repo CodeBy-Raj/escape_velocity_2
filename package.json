@@ -32,21 +32,16 @@
   "build": {
     "appId": "com.vinxa.desktop",
     "productName": "Vinxa",
+    "asarUnpack": [
+      "**/node_modules/sherpa-onnx*/**/*"
+    ],
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
-      "resources/**/*",
-      "!resources/bin/**/*",
+      "resources/tray-icon.png",
       "package.json"
     ],
     "extraResources": [
-      {
-        "from": "resources/bin",
-        "to": "bin",
-        "filter": [
-          "**/*"
-        ]
-      },
       {
         "from": "resources/models",
         "to": "models",

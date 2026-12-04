@@ -58,6 +58,18 @@ const api: VinxaAPI = {
   deleteSession(id) {
     return ipcRenderer.invoke('sessions:delete', id)
   },
+  exportSessionMd(id) {
+    return ipcRenderer.invoke('session:export-md', id)
+  },
+  pushSessionToCrm(id) {
+    return ipcRenderer.invoke('session:push-crm', id)
+  },
+  getSettings() {
+    return ipcRenderer.invoke('settings:get')
+  },
+  saveSettings(settings) {
+    return ipcRenderer.invoke('settings:save', settings)
+  },
   onSessionsChanged(callback) {
     const listener = () => callback()
     ipcRenderer.on('sessions:changed', listener)
