@@ -120,8 +120,8 @@ export async function startAudioCapture(
     try {
       micStream = await navigator.mediaDevices.getUserMedia({
         audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
+          echoCancellation: false,
+          noiseSuppression: false,
           autoGainControl: true,
         },
       })
@@ -137,9 +137,16 @@ export async function startAudioCapture(
 
     const workletUrl = new URL('./capture-worklet.js', window.location.href)
     const installProcessor = async (speaker: AudioSpeaker, stream: MediaStream) => {
-      const context = new AudioContext()
+      let context: AudioContext
+      try {
+        context = new AudioContext({ sampleRate: OUTPUT_SAMPLE_RATE })
+      } catch {
+        context = new AudioContext()
+      }
       await context.audioWorklet.addModule(workletUrl)
-      const resampler = new StreamingResampler(context.sampleRate)
+      const resampler = context.sampleRate === OUTPUT_SAMPLE_RATE
+        ? null
+        : new StreamingResampler(context.sampleRate)
       const source = context.createMediaStreamSource(stream)
       const processor = new AudioWorkletNode(context, 'vinxa-capture-processor', {
         numberOfInputs: 1,
@@ -158,7 +165,8 @@ export async function startAudioCapture(
         if (paused || stopped) {
           return
         }
-        const outputSamples = resampler.process(new Float32Array(samplesBuffer))
+        const rawSamples = new Float32Array(samplesBuffer)
+        const outputSamples = resampler ? resampler.process(rawSamples) : rawSamples
         const samples = pendingSamples[speaker]
         for (const sample of outputSamples) {
           samples.push(Math.max(-1, Math.min(1, sample)))

@@ -111,6 +111,7 @@ export async function pushSessionToCrm(
         title: session.title,
         startedAt: session.started_at,
         durationMs: session.duration_ms,
+        summary: session.summary,
         decisions,
         notes: session.notes,
       }),

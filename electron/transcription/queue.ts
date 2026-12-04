@@ -12,6 +12,7 @@ import {
   SherpaOnnxProvider,
   type StreamingTranscript,
 } from './streamingProviders'
+import { GnaniStreamProvider } from './gnaniStream'
 
 const SPEAKERS: AudioSpeaker[] = ['You', 'Remote']
 const MOCK_LINES = [
@@ -20,10 +21,12 @@ const MOCK_LINES = [
   'That sounds good. We can review the first draft on Thursday.',
 ]
 
+type CloudStreamProvider = GnaniStreamProvider | DeepgramLiveProvider
+
 interface SpeakerStream {
   speaker: AudioSpeaker
   activeMode: EngineMode
-  cloudProvider: DeepgramLiveProvider | null
+  cloudProvider: CloudStreamProvider | null
   cloudReady: boolean
   pendingCloudFrames: Array<{ pcm: ArrayBuffer; timestampMs: number }>
   mockFrames: number
@@ -88,17 +91,23 @@ export async function startTranscriptionSession(sessionId: string): Promise<void
   }
 
   if (requestedMode === 'cloud' && !mockEnabled) {
-    if (process.env.DEEPGRAM_API_KEY) {
+    if (getGnaniApiKey() || process.env.DEEPGRAM_API_KEY) {
       await connectCloudStreams()
     } else {
       for (const state of speakerStreams.values()) {
-        state.activeMode = localProvider ? 'local' : 'cloud'
+        state.activeMode = localProvider ? 'offline-fallback' : 'cloud'
       }
-      updateStatus({
-        status: 'error',
-        mode: 'cloud',
-        message: 'Cloud streaming needs DEEPGRAM_API_KEY. Local Sherpa will be used if available.',
-      })
+      updateStatus(localProvider
+        ? {
+          status: 'ready',
+          mode: 'offline-fallback',
+          message: 'GNANI_API_KEY is missing; using local Sherpa-ONNX offline fallback.',
+        }
+        : {
+          status: 'error',
+          mode: 'offline-fallback',
+          message: 'Cloud streaming needs GNANI_API_KEY, and local Sherpa is unavailable.',
+        })
     }
   }
 }
@@ -121,7 +130,7 @@ export function acceptAudioFrame(payload: AudioChunkPayload): void {
   if (localProvider) {
     try {
       localProvider.acceptFrame(payload.speaker, payload.pcmBuffer, payload.timestampMs, (transcript) => {
-        if (state.activeMode === 'local' || state.activeMode === 'offline-fallback') {
+        if (state.activeMode === 'local' || state.activeMode === 'offline-fallback' || (state.activeMode === 'cloud' && !state.cloudReady)) {
           emitTranscript(state, transcript)
         }
       })
@@ -192,20 +201,27 @@ export async function changeTranscriptionMode(mode: TranscriptionMode): Promise<
     return getCurrentEngineStatus()
   }
 
-  if (!process.env.DEEPGRAM_API_KEY) {
+  if (!getGnaniApiKey() && !process.env.DEEPGRAM_API_KEY) {
     for (const state of speakerStreams.values()) {
-      state.activeMode = localProvider ? 'local' : 'cloud'
+      state.activeMode = localProvider ? 'offline-fallback' : 'cloud'
     }
-    updateStatus({
-      status: 'error',
-      mode: 'cloud',
-      message: 'Cloud streaming needs DEEPGRAM_API_KEY. Local Sherpa will be used if available.',
-    })
+    updateStatus(localProvider
+      ? {
+        status: 'ready',
+        mode: 'offline-fallback',
+        message: 'GNANI_API_KEY is missing; using local Sherpa-ONNX offline fallback.',
+      }
+      : {
+        status: 'error',
+        mode: 'offline-fallback',
+        message: 'Cloud streaming needs GNANI_API_KEY, and local Sherpa is unavailable.',
+      })
     return getCurrentEngineStatus()
   }
 
   if (speakerStreams.size === 0) {
-    updateStatus({ status: 'ready', mode: 'cloud', message: 'Deepgram live mode is selected and will connect when recording starts.' })
+    const providerName = getGnaniApiKey() ? 'Gnani AI (prisma-v3.0)' : 'Deepgram'
+    updateStatus({ status: 'ready', mode: 'cloud', message: `${providerName} live mode is selected and will connect when recording starts.` })
     return getCurrentEngineStatus()
   }
 
@@ -236,17 +252,35 @@ export async function retryLocalTranscriber(): Promise<EngineStatus> {
   return getCurrentEngineStatus()
 }
 
+function getGnaniApiKey(): string | undefined {
+  return process.env.GNANI_API_KEY || process.env.GNANI_API
+}
+
 function connectCloudStreams(): Promise<void> {
-  const apiKey = process.env.DEEPGRAM_API_KEY
-  if (!apiKey) {
-    updateStatus({
-      status: 'error',
-      mode: 'cloud',
-      message: 'Cloud streaming needs DEEPGRAM_API_KEY. Local Sherpa will be used if available.',
-    })
+  const gnaniKey = getGnaniApiKey()
+  const deepgramKey = process.env.DEEPGRAM_API_KEY
+  if (!gnaniKey && !deepgramKey) {
+    for (const state of speakerStreams.values()) {
+      state.activeMode = localProvider ? 'offline-fallback' : 'cloud'
+    }
+    updateStatus(localProvider
+      ? {
+        status: 'ready',
+        mode: 'offline-fallback',
+        message: 'GNANI_API_KEY is missing; using local Sherpa-ONNX offline fallback.',
+      }
+      : {
+        status: 'error',
+        mode: 'offline-fallback',
+        message: 'Cloud streaming needs GNANI_API_KEY, and local Sherpa is unavailable.',
+      })
     return Promise.resolve()
   }
-  updateStatus({ status: 'loading', mode: 'cloud', message: 'Connecting to Deepgram live transcription.' })
+
+  const useGnani = Boolean(gnaniKey)
+  const providerName = useGnani ? 'Gnani AI (prisma-v3.0)' : 'Deepgram'
+  const gnaniLanguage = process.env.GNANI_LANGUAGE === 'en-IN' ? 'en-IN' : 'indic-auto'
+  updateStatus({ status: 'loading', mode: 'cloud', message: `Connecting to ${providerName} live transcription.` })
 
   return Promise.all([...speakerStreams.values()].map(async (state) => {
     const previousProvider = state.cloudProvider
@@ -257,20 +291,45 @@ function connectCloudStreams(): Promise<void> {
     state.activeMode = 'cloud'
     state.cloudReady = false
     state.pendingCloudFrames = []
-    let provider!: DeepgramLiveProvider
-    provider = new DeepgramLiveProvider(
-      apiKey,
-      state.speaker,
-      (transcript) => {
-        if (state.activeMode === 'cloud') {
-          emitTranscript(state, {
-            ...transcript,
-            mode: 'cloud',
-          })
-        }
-      },
-      (error) => fallbackToLocal(state, provider, error),
-    )
+
+    let provider!: CloudStreamProvider
+    if (useGnani && gnaniKey) {
+      provider = new GnaniStreamProvider(
+        gnaniKey,
+        state.speaker,
+        gnaniLanguage,
+        (transcript) => {
+          if (state.activeMode === 'cloud') {
+            emitTranscript(state, {
+              ...transcript,
+              mode: 'cloud',
+            })
+          }
+        },
+        (error) => fallbackToLocal(state, provider, error),
+        () => {
+          if (state.cloudProvider === provider && state.activeMode === 'cloud' && activeSessionId !== null) {
+            state.cloudReady = false
+            void reconnectGnaniStream(state, gnaniKey, gnaniLanguage)
+          }
+        },
+      )
+    } else {
+      provider = new DeepgramLiveProvider(
+        deepgramKey ?? '',
+        state.speaker,
+        (transcript) => {
+          if (state.activeMode === 'cloud') {
+            emitTranscript(state, {
+              ...transcript,
+              mode: 'cloud',
+            })
+          }
+        },
+        (error) => fallbackToLocal(state, provider, error),
+      )
+    }
+
     state.cloudProvider = provider
     try {
       await provider.connect()
@@ -285,15 +344,59 @@ function connectCloudStreams(): Promise<void> {
       state.pendingCloudFrames = []
       const hasFallback = [...speakerStreams.values()].some((stream) => stream.activeMode === 'offline-fallback')
       updateStatus(hasFallback
-        ? { status: localProvider ? 'ready' : 'error', mode: 'offline-fallback', message: 'One or more Deepgram streams are using the local Sherpa fallback.' }
-        : { status: 'ready', mode: 'cloud', message: 'Deepgram live transcription is connected.' })
+        ? { status: localProvider ? 'ready' : 'error', mode: 'offline-fallback', message: 'One or more cloud streams fell back to local Sherpa-ONNX.' }
+        : { status: 'ready', mode: 'cloud', message: `${providerName} live transcription is connected.` })
     } catch (error) {
       fallbackToLocal(state, provider, error)
     }
   })).then(() => undefined)
 }
 
-function fallbackToLocal(state: SpeakerStream, provider: DeepgramLiveProvider, error: unknown): void {
+function reconnectGnaniStream(
+  state: SpeakerStream,
+  apiKey: string,
+  languageCode: 'indic-auto' | 'en-IN',
+): Promise<void> {
+  if (state.activeMode !== 'cloud' || activeSessionId === null) {
+    return Promise.resolve()
+  }
+  let provider!: GnaniStreamProvider
+  provider = new GnaniStreamProvider(
+    apiKey,
+    state.speaker,
+    languageCode,
+    (transcript) => {
+      if (state.activeMode === 'cloud') {
+        emitTranscript(state, {
+          ...transcript,
+          mode: 'cloud',
+        })
+      }
+    },
+    (error) => fallbackToLocal(state, provider, error),
+    () => {
+      if (state.cloudProvider === provider && state.activeMode === 'cloud' && activeSessionId !== null) {
+        state.cloudReady = false
+        void reconnectGnaniStream(state, apiKey, languageCode)
+      }
+    },
+  )
+  state.cloudProvider = provider
+  return provider.connect().then(() => {
+    if (state.cloudProvider !== provider || activeSessionId === null) {
+      return provider.close()
+    }
+    state.cloudReady = true
+    for (const frame of state.pendingCloudFrames) {
+      provider.send(frame.pcm, frame.timestampMs)
+    }
+    state.pendingCloudFrames = []
+  }).catch((error) => {
+    fallbackToLocal(state, provider, error)
+  })
+}
+
+function fallbackToLocal(state: SpeakerStream, provider: CloudStreamProvider, error: unknown): void {
   if (state.cloudProvider !== provider) {
     return
   }
@@ -302,11 +405,11 @@ function fallbackToLocal(state: SpeakerStream, provider: DeepgramLiveProvider, e
   state.pendingCloudFrames = []
   state.activeMode = 'offline-fallback'
   void provider.close()
-  const message = `Deepgram live transcription failed for ${state.speaker}; switched to local Sherpa. ${errorMessage(error)}`
+  const message = `Cloud live transcription failed for ${state.speaker}; switched to local Sherpa-ONNX. ${errorMessage(error)}`
   console.warn(message)
   updateStatus(localProvider
     ? { status: 'ready', mode: 'offline-fallback', message }
-    : { status: 'error', mode: 'offline-fallback', message: `Deepgram and local Sherpa are unavailable. ${message}` })
+    : { status: 'error', mode: 'offline-fallback', message: `Cloud and local Sherpa are unavailable. ${message}` })
 }
 
 function failLocalProvider(error: unknown): void {
@@ -335,6 +438,8 @@ function emitTranscript(state: SpeakerStream, transcript: StreamingTranscript): 
     timestampMs: transcript.timestampMs,
     mode,
     isFinal: transcript.isFinal,
+    source: transcript.source,
+    language: transcript.language,
   })
 }
 

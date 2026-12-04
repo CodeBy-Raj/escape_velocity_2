@@ -27,6 +27,7 @@ export function formatSessionMarkdown(session: SessionDetail): string {
   const decisionLines = decisions.length > 0
     ? decisions.map((item) => `- ${item}`).join('\n')
     : '_No decisions or action items detected._'
+  const summaryBody = session.summary.trim() || '_No summary generated._'
   const notesBody = session.notes.trim() || '_No notes recorded._'
   const transcriptLines = session.segments.length > 0
     ? session.segments
@@ -41,6 +42,10 @@ export function formatSessionMarkdown(session: SessionDetail): string {
     `- **Duration:** ${formatDuration(session.duration_ms)}`,
     `- **Recording Mode:** ${formatRecordingMode(session.mode)}`,
     ...(session.app_detected ? [`- **App Detected:** ${session.app_detected}`] : []),
+    '',
+    '## Summary',
+    '',
+    summaryBody,
     '',
     '## Decisions & Action Items',
     '',

@@ -16,6 +16,7 @@ export interface AudioLevelPayload {
 export type EngineState = 'loading' | 'ready' | 'error'
 export type EngineMode = 'local' | 'cloud' | 'mock' | 'offline-fallback'
 export type TranscriptionMode = 'local' | 'cloud'
+export type GnaniLanguageCode = 'indic-auto' | 'en-IN'
 
 export interface EngineStatus {
   status: EngineState
@@ -31,6 +32,8 @@ export interface TranscriptSegment {
   timestampMs: number
   mode: EngineMode
   isFinal: boolean
+  source?: string
+  language?: string
 }
 
 export interface TranscriptRecord {
@@ -40,6 +43,7 @@ export interface TranscriptRecord {
   text: string
   timestamp_ms: number
   source: string
+  language?: string | null
 }
 
 export interface SessionRecord {
@@ -72,6 +76,8 @@ export interface SearchResult {
 
 export interface AppSettings {
   mode: TranscriptionMode
+  gnaniApiKey: string
+  gnaniLanguage: GnaniLanguageCode
   deepgramApiKey: string
   crmWebhookUrl: string
   autoDetect: boolean
@@ -109,6 +115,7 @@ export interface VinxaAPI {
   updateSession(id: string, input: { title?: string; notes?: string; summary?: string }): Promise<void>
   searchSessions(query: string): Promise<SearchResult[]>
   deleteSession(id: string): Promise<void>
+  summarizeSession(id: string): Promise<string>
   exportSessionMd(id: string): Promise<ExportResult>
   pushSessionToCrm(id: string): Promise<CrmPushResult>
   getSettings(): Promise<AppSettings>

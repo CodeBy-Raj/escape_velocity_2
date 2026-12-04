@@ -1,10 +1,12 @@
 import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { AppSettings, TranscriptionMode } from '../src/types/ipc'
+import type { AppSettings, GnaniLanguageCode, TranscriptionMode } from '../src/types/ipc'
 
 const DEFAULT_SETTINGS: AppSettings = {
   mode: 'local',
+  gnaniApiKey: '',
+  gnaniLanguage: 'indic-auto',
   deepgramApiKey: '',
   crmWebhookUrl: '',
   autoDetect: true,
@@ -22,8 +24,11 @@ function normalizeSettings(raw: unknown): AppSettings {
   }
   const obj = raw as Record<string, unknown>
   const mode: TranscriptionMode = obj.mode === 'cloud' ? 'cloud' : 'local'
+  const gnaniLanguage: GnaniLanguageCode = obj.gnaniLanguage === 'en-IN' ? 'en-IN' : 'indic-auto'
   return {
     mode,
+    gnaniApiKey: typeof obj.gnaniApiKey === 'string' ? obj.gnaniApiKey.trim() : '',
+    gnaniLanguage,
     deepgramApiKey: typeof obj.deepgramApiKey === 'string' ? obj.deepgramApiKey.trim() : '',
     crmWebhookUrl: typeof obj.crmWebhookUrl === 'string' ? obj.crmWebhookUrl.trim() : '',
     autoDetect: typeof obj.autoDetect === 'boolean' ? obj.autoDetect : DEFAULT_SETTINGS.autoDetect,

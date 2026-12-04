@@ -12,7 +12,7 @@ export default defineConfig({
         vite: {
           build: {
             rollupOptions: {
-              external: ['node:sqlite', 'sherpa-onnx-node', '@deepgram/sdk'],
+              external: ['node:sqlite', 'sherpa-onnx-node', '@deepgram/sdk', 'ws'],
             },
           },
         },

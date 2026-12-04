@@ -55,7 +55,8 @@ export function initDatabase(): void {
       speaker TEXT NOT NULL,
       text TEXT NOT NULL,
       timestamp_ms INTEGER NOT NULL,
-      source TEXT DEFAULT 'local'
+      source TEXT DEFAULT 'local',
+      language TEXT
     );
 
     CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts USING fts5(
@@ -76,6 +77,10 @@ export function initDatabase(): void {
       VALUES ('delete', old.id, old.text, old.speaker, old.session_id);
     END;
   `))
+  const segmentColumns = db.prepare('PRAGMA table_info(segments)').all() as Array<{ name?: string }>
+  if (!segmentColumns.some((column) => column.name === 'language')) {
+    db.exec('ALTER TABLE segments ADD COLUMN language TEXT;')
+  }
   database = db
 }
 
@@ -114,15 +119,16 @@ export function insertSegment(input: {
   text: string
   timestampMs: number
   source: string
+  language?: string
 }): void {
   const text = input.text.trim()
   if (!text) {
     return
   }
   getDatabase().prepare(`
-    INSERT INTO segments (session_id, speaker, text, timestamp_ms, source)
-    VALUES (@sessionId, @speaker, @text, @timestampMs, @source)
-  `).run({ ...input, text })
+    INSERT INTO segments (session_id, speaker, text, timestamp_ms, source, language)
+    VALUES (@sessionId, @speaker, @text, @timestampMs, @source, @language)
+  `).run({ ...input, text, language: input.language ?? null })
 }
 
 export function listSessions(): SessionRecord[] {
@@ -150,7 +156,7 @@ export function getSession(id: string): SessionDetail | null {
   }
   const session = toSessionRecord(sessionRow)
   const segmentRows = db.prepare(`
-    SELECT id, session_id, speaker, text, timestamp_ms, source
+    SELECT id, session_id, speaker, text, timestamp_ms, source, language
     FROM segments WHERE session_id = ? ORDER BY timestamp_ms ASC, id ASC
   `).all(id)
   const segments = segmentRows.map(toTranscriptRecord)
@@ -283,6 +289,7 @@ function toTranscriptRecord(row: Record<string, unknown>): TranscriptRecord {
     text: requiredString(row, 'text'),
     timestamp_ms: requiredNumber(row, 'timestamp_ms'),
     source: requiredString(row, 'source'),
+    language: nullableString(row, 'language'),
   }
 }
 

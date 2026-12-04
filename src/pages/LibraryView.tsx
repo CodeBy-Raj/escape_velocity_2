@@ -3,10 +3,12 @@ import {
   AudioLines,
   CheckCircle2,
   Clock3,
+  Copy,
   Download,
   Eye,
   EyeOff,
   FileText,
+  LockKeyhole,
   Monitor,
   Radio,
   Search,
@@ -26,6 +28,7 @@ import type {
   AudioLevelPayload,
   AudioSpeaker,
   EngineStatus,
+  GnaniLanguageCode,
   RecordingState,
   SearchResult,
   SessionDetail,
@@ -46,6 +49,7 @@ export default function LibraryView() {
   const [activeRecordingId, setActiveRecordingId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [privacyOpen, setPrivacyOpen] = useState(false)
   const [audioError, setAudioError] = useState<string | null>(null)
   const [toast, setToast] = useState<ToastNotice | null>(null)
   const [engineStatus, setEngineStatus] = useState<EngineStatus>({ status: 'loading', mode: 'local' })
@@ -56,18 +60,23 @@ export default function LibraryView() {
   const [selectedSession, setSelectedSession] = useState<SessionDetail | null>(null)
   const [editedTitle, setEditedTitle] = useState('')
   const [editedNotes, setEditedNotes] = useState('')
+  const [editedSummary, setEditedSummary] = useState('')
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle')
   const [sessionsLoading, setSessionsLoading] = useState(true)
   const [sessionsRevision, setSessionsRevision] = useState(0)
   const [pushingCrm, setPushingCrm] = useState(false)
   const [exportingMd, setExportingMd] = useState(false)
+  const [summarizing, setSummarizing] = useState(false)
 
   const [settings, setSettings] = useState<AppSettings>({
     mode: 'local',
+    gnaniApiKey: '',
+    gnaniLanguage: 'indic-auto',
     deepgramApiKey: '',
     crmWebhookUrl: '',
     autoDetect: true,
   })
+  const [showGnaniKey, setShowGnaniKey] = useState(false)
   const [showApiKey, setShowApiKey] = useState(false)
   const [savingSettings, setSavingSettings] = useState(false)
 
@@ -194,7 +203,8 @@ export default function LibraryView() {
           speaker: segment.speaker,
           text: segment.text,
           timestamp_ms: segment.timestampMs,
-          source: segment.mode,
+          source: segment.source ?? segment.mode,
+          language: segment.language ?? null,
         }
         return {
           ...current,
@@ -266,22 +276,28 @@ export default function LibraryView() {
     if (!selectedSession) {
       return
     }
-    if (editedTitle === selectedSession.title && editedNotes === selectedSession.notes) {
+    if (
+      editedTitle === selectedSession.title
+      && editedNotes === selectedSession.notes
+      && editedSummary === selectedSession.summary
+    ) {
       return
     }
     const targetId = selectedSession.id
     const nextTitle = editedTitle.trim() || selectedSession.title
     const nextNotes = editedNotes
+    const nextSummary = editedSummary
     setSaveState('saving')
 
     const timer = window.setTimeout(() => {
       void window.vinxaAPI.updateSession(targetId, {
         title: nextTitle,
         notes: nextNotes,
+        summary: nextSummary,
       }).then(() => {
         setSelectedSession((current) => (
           current && current.id === targetId
-            ? { ...current, title: nextTitle, notes: nextNotes }
+            ? { ...current, title: nextTitle, notes: nextNotes, summary: nextSummary }
             : current
         ))
         setSaveState('saved')
@@ -292,7 +308,7 @@ export default function LibraryView() {
     }, 400)
 
     return () => window.clearTimeout(timer)
-  }, [editedTitle, editedNotes, selectedSession])
+  }, [editedTitle, editedNotes, editedSummary, selectedSession])
 
   async function openSession(id: string) {
     try {
@@ -300,9 +316,38 @@ export default function LibraryView() {
       setSelectedSession(detail)
       setEditedTitle(detail?.title ?? '')
       setEditedNotes(detail?.notes ?? '')
+      setEditedSummary(detail?.summary ?? '')
       setSaveState('idle')
     } catch (error) {
       setAudioError(errorMessage(error))
+    }
+  }
+
+  async function handleGenerateSummary() {
+    if (!selectedSession || summarizing) {
+      return
+    }
+    setSummarizing(true)
+    try {
+      if (editedTitle !== selectedSession.title || editedNotes !== selectedSession.notes) {
+        await window.vinxaAPI.updateSession(selectedSession.id, {
+          title: editedTitle.trim() || selectedSession.title,
+          notes: editedNotes,
+        })
+      }
+      const generated = await window.vinxaAPI.summarizeSession(selectedSession.id)
+      setEditedSummary(generated)
+      setSelectedSession((current) => (
+        current && current.id === selectedSession.id
+          ? { ...current, summary: generated }
+          : current
+      ))
+      setSaveState('saved')
+      setToast({ kind: 'success', message: 'Meeting summary generated.' })
+    } catch (error) {
+      setToast({ kind: 'error', message: `Summary failed: ${errorMessage(error)}` })
+    } finally {
+      setSummarizing(false)
     }
   }
 
@@ -386,6 +431,15 @@ export default function LibraryView() {
       setAudioError(errorMessage(error))
     } finally {
       setSavingSettings(false)
+    }
+  }
+
+  async function handleCopyConsent() {
+    try {
+      await window.vinxaAPI.copyConsentNotice()
+      setToast({ kind: 'success', message: 'Consent notice copied to clipboard.' })
+    } catch (error) {
+      setAudioError(errorMessage(error))
     }
   }
 
@@ -528,8 +582,14 @@ export default function LibraryView() {
         </div>
 
         <div className="sidebar-footer">
-          <ShieldCheck size={14} />
-          <span>Audio & SQLite stored locally</span>
+          <button
+            type="button"
+            className="privacy-footer-button"
+            onClick={() => setPrivacyOpen(true)}
+          >
+            <LockKeyhole size={13} />
+            <span>Privacy Policy & Consent · AES-256</span>
+          </button>
         </div>
       </aside>
 
@@ -584,6 +644,14 @@ export default function LibraryView() {
               </div>
 
               <div className="action-toolbar">
+                <button
+                  className="toolbar-button"
+                  disabled={summarizing}
+                  onClick={() => { void handleGenerateSummary() }}
+                >
+                  <Sparkles size={14} />
+                  <span>{summarizing ? 'Summarizing…' : 'Generate Summary'}</span>
+                </button>
                 <button
                   className="toolbar-button"
                   disabled={exportingMd}
@@ -641,7 +709,27 @@ export default function LibraryView() {
                 </div>
               </section>
 
-              <section className="notes-pane" aria-label="Consultant notes and decisions">
+              <section className="notes-pane" aria-label="Consultant notes, summary, and decisions">
+                <div className="summary-card">
+                  <div className="pane-header">
+                    <h2><Sparkles size={14} /> Meeting Summary</h2>
+                    <button
+                      type="button"
+                      className="inline-action-button"
+                      disabled={summarizing}
+                      onClick={() => { void handleGenerateSummary() }}
+                    >
+                      {summarizing ? 'Generating…' : editedSummary.trim() ? 'Regenerate' : 'Generate'}
+                    </button>
+                  </div>
+                  <textarea
+                    className="summary-textarea"
+                    value={editedSummary}
+                    onChange={(event) => setEditedSummary(event.target.value)}
+                    placeholder="Click Generate to summarize transcript highlights, notes, and decisions offline…"
+                  />
+                </div>
+
                 <div className="notes-card">
                   <div className="pane-header">
                     <h2>Consultant Notes</h2>
@@ -720,10 +808,48 @@ export default function LibraryView() {
                     className={`mode-option ${settings.mode === 'cloud' ? 'active' : ''}`}
                     onClick={() => { void handleSaveSettings({ mode: 'cloud' satisfies TranscriptionMode }) }}
                   >
-                    <strong>Hybrid (Deepgram + Offline Fallback)</strong>
-                    <span>Streams to Deepgram Live and falls back to local Sherpa if offline.</span>
+                    <strong>Hybrid (Gnani AI + Offline Fallback)</strong>
+                    <span>Streams to Gnani AI (prisma-v3.0) and falls back to local Sherpa if offline.</span>
                   </button>
                 </div>
+              </div>
+
+              <div className="setting-group">
+                <label className="setting-label" htmlFor="gnani-key-input">Gnani AI API Key (optional)</label>
+                <div className="input-with-action">
+                  <input
+                    id="gnani-key-input"
+                    type={showGnaniKey ? 'text' : 'password'}
+                    value={settings.gnaniApiKey}
+                    onChange={(event) => setSettings((current) => ({ ...current, gnaniApiKey: event.target.value }))}
+                    placeholder="Enter GNANI_API_KEY…"
+                  />
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label={showGnaniKey ? 'Hide Gnani API key' : 'Show Gnani API key'}
+                    onClick={() => setShowGnaniKey((visible) => !visible)}
+                  >
+                    {showGnaniKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                </div>
+                <span className="setting-hint">Primary online streaming STT (prisma-v3.0). Leave blank to use .env if configured.</span>
+              </div>
+
+              <div className="setting-group">
+                <label className="setting-label" htmlFor="gnani-lang-select">Gnani Language Mode</label>
+                <select
+                  id="gnani-lang-select"
+                  className="text-input"
+                  value={settings.gnaniLanguage}
+                  onChange={(event) => {
+                    const lang: GnaniLanguageCode = event.target.value === 'en-IN' ? 'en-IN' : 'indic-auto'
+                    void handleSaveSettings({ gnaniLanguage: lang })
+                  }}
+                >
+                  <option value="indic-auto">indic-auto (Indian English + Hindi/regional code-mixing)</option>
+                  <option value="en-IN">en-IN (Indian English)</option>
+                </select>
               </div>
 
               <div className="setting-group">
@@ -779,7 +905,9 @@ export default function LibraryView() {
             </div>
 
             <footer className="settings-modal-footer">
-              <span className="setting-hint">Saved to %APPDATA%/vinxa-desktop/settings.json</span>
+              <button type="button" className="inline-action-button" onClick={() => { setSettingsOpen(false); setPrivacyOpen(true) }}>
+                Privacy Policy & Consent
+              </button>
               <div className="settings-modal-actions">
                 <button type="button" className="toolbar-button" onClick={() => setSettingsOpen(false)}>Close</button>
                 <button
@@ -788,6 +916,8 @@ export default function LibraryView() {
                   disabled={savingSettings}
                   onClick={() => {
                     void handleSaveSettings({
+                      gnaniApiKey: settings.gnaniApiKey,
+                      gnaniLanguage: settings.gnaniLanguage,
                       deepgramApiKey: settings.deepgramApiKey,
                       crmWebhookUrl: settings.crmWebhookUrl,
                     }).then(() => setSettingsOpen(false))
@@ -796,6 +926,68 @@ export default function LibraryView() {
                   {savingSettings ? 'Saving…' : 'Save Settings'}
                 </button>
               </div>
+            </footer>
+          </div>
+        </div>
+      )}
+
+      {privacyOpen && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Privacy Policy and Consent">
+          <div className="settings-modal privacy-modal">
+            <header className="settings-modal-header">
+              <div>
+                <div className="eyebrow">PRIVACY, ENCRYPTION & CONSENT</div>
+                <h2>Your Meetings Stay Private</h2>
+              </div>
+              <button className="icon-button" aria-label="Close privacy policy" onClick={() => setPrivacyOpen(false)}>
+                <X size={16} />
+              </button>
+            </header>
+
+            <div className="settings-modal-body privacy-modal-body">
+              <div className="privacy-section">
+                <h3><LockKeyhole size={14} /> AES-256-GCM Audio Chunk Encryption</h3>
+                <p>
+                  Every 100 ms microphone (<code>You</code>) and system audio (<code>Remote</code>) chunk saved to disk is encrypted at rest using <strong>AES-256-GCM</strong> (<code>mic.pcm.enc</code> / <code>system.pcm.enc</code>) with a local 256-bit key protected by Windows DPAPI (<code>safeStorage</code>) in <code>%APPDATA%/vinxa-desktop/</code>.
+                </p>
+              </div>
+
+              <div className="privacy-section">
+                <h3><ShieldCheck size={14} /> Local Model for Full Privacy</h3>
+                <p>
+                  In <strong>Offline Only (Sherpa-ONNX)</strong> mode, speech recognition runs 100% on your device using the local Zipformer ONNX model—no audio, transcript, or metadata ever leaves your PC.
+                </p>
+                <p>
+                  If you enable <strong>Hybrid</strong> mode, live audio streams over encrypted WSS/TLS to your configured cloud STT provider (Gnani AI or Deepgram) and automatically falls back to the local Sherpa-ONNX model if Wi-Fi drops.
+                </p>
+              </div>
+
+              <div className="privacy-section">
+                <h3>Participant Consent & Transparency</h3>
+                <p>
+                  No bots join your calls. A visible <code>REC • Local Only</code> status pill and tray indicator show when capture is active. Share this notice in meeting chat before recording:
+                </p>
+                <blockquote className="consent-quote">
+                  “Hey everyone—I'm running local-only live transcription on my laptop for my notes (no cloud bots joining). Let me know if you'd like me to pause.”
+                </blockquote>
+              </div>
+
+              <div className="privacy-section">
+                <h3>Local Storage & Permanent Deletion</h3>
+                <p>
+                  All transcripts (<code>vinxa.db</code>), settings (<code>settings.json</code>), and encrypted audio chunks live locally in <code>%APPDATA%/vinxa-desktop/</code>. Clicking <strong>Delete Session & Audio</strong> permanently purges both database rows and encrypted audio files.
+                </p>
+              </div>
+            </div>
+
+            <footer className="settings-modal-footer">
+              <button type="button" className="toolbar-button" onClick={() => { void handleCopyConsent() }}>
+                <Copy size={13} />
+                <span>Copy Consent Notice</span>
+              </button>
+              <button type="button" className="toolbar-button primary" onClick={() => setPrivacyOpen(false)}>
+                Got it
+              </button>
             </footer>
           </div>
         </div>
@@ -809,10 +1001,10 @@ function getEngineBadge(status: EngineStatus): { label: string; tone: 'ready' | 
     return { label: status.message || 'Engine Error', tone: 'error' }
   }
   if (status.status === 'loading') {
-    return { label: status.mode === 'cloud' ? 'Connecting Deepgram…' : 'Loading Sherpa-ONNX…', tone: 'loading' }
+    return { label: status.mode === 'cloud' ? 'Connecting Cloud STT…' : 'Loading Sherpa-ONNX…', tone: 'loading' }
   }
   if (status.mode === 'cloud') {
-    return { label: 'Deepgram + Offline Fallback', tone: 'ready' }
+    return { label: 'Gnani AI + Offline Fallback', tone: 'ready' }
   }
   if (status.mode === 'offline-fallback') {
     return { label: 'Sherpa-ONNX (Offline Fallback)', tone: 'loading' }

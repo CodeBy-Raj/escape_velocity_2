@@ -44,6 +44,7 @@ import { exportSessionMarkdown } from './export'
 import { pushSessionToCrm } from './crmConnector'
 import { startMeetingDetector } from './meetingDetector'
 import { getSettings, loadSettings, saveSettings } from './settings'
+import { generateMeetingSummary } from './summarizer'
 import type {
   AppSettings,
   AudioChunkPayload,
@@ -59,6 +60,7 @@ if (existsSync(envFilePath)) {
   loadEnvFile(envFilePath)
 }
 const envDeepgramApiKey = process.env.DEEPGRAM_API_KEY ?? ''
+const envGnaniApiKey = process.env.GNANI_API_KEY || process.env.GNANI_API || ''
 
 initMain()
 
@@ -124,8 +126,8 @@ async function startRecording(appDetected?: string) {
       id: sessionId,
       title: `Meeting — ${new Date(startedAt).toLocaleString()}`,
       startedAt,
-      micWavPath: join(app.getPath('userData'), 'sessions', sessionId, 'mic.wav'),
-      systemWavPath: join(app.getPath('userData'), 'sessions', sessionId, 'system.wav'),
+      micWavPath: join(app.getPath('userData'), 'sessions', sessionId, 'mic.pcm.enc'),
+      systemWavPath: join(app.getPath('userData'), 'sessions', sessionId, 'system.pcm.enc'),
       appDetected: appDetected ?? null,
       mode: getCurrentEngineStatus().mode,
     })
@@ -344,6 +346,16 @@ function registerIpcHandlers() {
     sendToWindows('sessions:changed')
   })
   ipcMain.handle('sessions:search', (_event, query: string) => searchSessions(query))
+  ipcMain.handle('session:summarize', (_event, id: string) => {
+    const session = getDatabaseSession(id)
+    if (!session) {
+      throw new Error('Meeting session not found.')
+    }
+    const summary = generateMeetingSummary(session)
+    updateDatabaseSession(id, { summary })
+    sendToWindows('sessions:changed')
+    return summary
+  })
   ipcMain.handle('session:export-md', async (_event, id: string) => {
     const session = getDatabaseSession(id)
     if (!session) {
@@ -362,6 +374,14 @@ function registerIpcHandlers() {
   ipcMain.handle('settings:save', async (_event, input: Partial<AppSettings>) => {
     const previous = getSettings()
     const updated = saveSettings(input)
+    if (updated.gnaniApiKey) {
+      process.env.GNANI_API_KEY = updated.gnaniApiKey
+    } else if (envGnaniApiKey) {
+      process.env.GNANI_API_KEY = envGnaniApiKey
+    } else {
+      delete process.env.GNANI_API_KEY
+    }
+    process.env.GNANI_LANGUAGE = updated.gnaniLanguage
     if (updated.deepgramApiKey) {
       process.env.DEEPGRAM_API_KEY = updated.deepgramApiKey
     } else if (envDeepgramApiKey) {
@@ -369,7 +389,14 @@ function registerIpcHandlers() {
     } else {
       delete process.env.DEEPGRAM_API_KEY
     }
-    if (updated.mode !== previous.mode || (updated.mode === 'cloud' && updated.deepgramApiKey !== previous.deepgramApiKey)) {
+    if (
+      updated.mode !== previous.mode
+      || (updated.mode === 'cloud' && (
+        updated.gnaniApiKey !== previous.gnaniApiKey
+        || updated.gnaniLanguage !== previous.gnaniLanguage
+        || updated.deepgramApiKey !== previous.deepgramApiKey
+      ))
+    ) {
       await changeTranscriptionMode(updated.mode)
     }
     return updated
@@ -440,6 +467,12 @@ function registerShortcuts() {
 
 app.whenReady().then(() => {
   const initialSettings = loadSettings()
+  if (initialSettings.gnaniApiKey) {
+    process.env.GNANI_API_KEY = initialSettings.gnaniApiKey
+  } else if (envGnaniApiKey) {
+    process.env.GNANI_API_KEY = envGnaniApiKey
+  }
+  process.env.GNANI_LANGUAGE = initialSettings.gnaniLanguage
   if (initialSettings.deepgramApiKey) {
     process.env.DEEPGRAM_API_KEY = initialSettings.deepgramApiKey
   }
@@ -466,7 +499,8 @@ app.whenReady().then(() => {
           speaker: segment.speaker,
           text: segment.text,
           timestampMs: segment.timestampMs,
-          source: segment.mode,
+          source: segment.source ?? segment.mode,
+          language: segment.language,
         })
         sendToWindows('sessions:changed')
       } catch (error) {

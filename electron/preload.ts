@@ -58,6 +58,9 @@ const api: VinxaAPI = {
   deleteSession(id) {
     return ipcRenderer.invoke('sessions:delete', id)
   },
+  summarizeSession(id) {
+    return ipcRenderer.invoke('session:summarize', id)
+  },
   exportSessionMd(id) {
     return ipcRenderer.invoke('session:export-md', id)
   },

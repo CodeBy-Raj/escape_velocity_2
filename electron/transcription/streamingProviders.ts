@@ -13,6 +13,44 @@ export interface StreamingTranscript {
   timestampMs: number
   mode: EngineMode
   isFinal: boolean
+  source?: string
+  language?: string
+}
+
+export class GnaniRestProvider {
+  constructor(private readonly apiKey: string) {}
+
+  async transcribeWav(
+    wavBuffer: Buffer,
+    fileName = 'audio.wav',
+    languageCode: 'indic-auto' | 'en-IN' = 'indic-auto',
+  ): Promise<{ transcript: string; detectedLanguageCode?: string }> {
+    const formData = new FormData()
+    formData.append('audio_file', new Blob([new Uint8Array(wavBuffer)], { type: 'audio/wav' }), fileName)
+    formData.append('model', 'prisma-v3.0')
+    formData.append('language_code', languageCode)
+
+    const response = await fetch('https://api.vachana.ai/stt/v3', {
+      method: 'POST',
+      headers: {
+        'X-API-Key-ID': this.apiKey,
+      },
+      body: formData,
+    })
+
+    if (!response.ok) {
+      throw new Error(`Gnani REST transcription failed with HTTP ${response.status}.`)
+    }
+
+    const payload = (await response.json()) as {
+      transcript?: string
+      detected_language_code?: string
+    }
+    return {
+      transcript: (payload.transcript ?? '').trim(),
+      detectedLanguageCode: payload.detected_language_code,
+    }
+  }
 }
 
 export type StreamingTranscriptHandler = (transcript: StreamingTranscript) => void
