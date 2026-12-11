@@ -18,23 +18,19 @@ class VinxaCaptureProcessor extends AudioWorkletProcessor {
     }
 
     const frameCount = channels[0]?.length ?? 0
-    let activeChannels = 0
-    for (const channel of channels) {
-      for (let i = 0; i < frameCount; i += 1) {
-        if (channel[i] !== 0) {
-          activeChannels += 1
-          break
-        }
-      }
-    }
-    const divisor = activeChannels > 0 ? activeChannels : channels.length
+    const channelCount = channels.length
 
     for (let frame = 0; frame < frameCount; frame += 1) {
       let sample = 0
-      for (const channel of channels) {
-        sample += channel[frame] ?? 0
+      if (channelCount === 1) {
+        sample = channels[0][frame] ?? 0
+      } else {
+        for (let ch = 0; ch < channelCount; ch += 1) {
+          sample += channels[ch][frame] ?? 0
+        }
+        sample /= channelCount
       }
-      this.samples[this.sampleCount] = sample / divisor
+      this.samples[this.sampleCount] = sample
       this.sampleCount += 1
 
       if (this.sampleCount === FRAME_SIZE) {

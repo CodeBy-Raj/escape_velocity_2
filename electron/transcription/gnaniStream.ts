@@ -21,8 +21,10 @@ interface GnaniServerMessage {
   event?: string
   type?: string
   status?: string
+  text?: string
   transcript?: string
   is_final?: boolean
+  utterance_id?: string
   detected_language_code?: string
   message?: string
   error?: string
@@ -111,7 +113,7 @@ export class GnaniStreamProvider {
           return
         }
 
-        if (eventName === 'processing') {
+        if (eventName === 'processing' || eventName === 'speech_start' || eventName === 'speech_end') {
           return
         }
 
@@ -133,8 +135,8 @@ export class GnaniStreamProvider {
           return
         }
 
-        if (eventName === 'transcript' || typeof message.transcript === 'string') {
-          const text = message.transcript?.trim() ?? ''
+        if (eventName === 'transcript' || typeof message.text === 'string' || typeof message.transcript === 'string') {
+          const text = (message.text ?? message.transcript ?? '').trim()
           if (!text) {
             return
           }

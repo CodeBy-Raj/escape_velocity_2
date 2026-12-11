@@ -43,11 +43,12 @@ export class GnaniRestProvider {
     }
 
     const payload = (await response.json()) as {
+      text?: string
       transcript?: string
       detected_language_code?: string
     }
     return {
-      transcript: (payload.transcript ?? '').trim(),
+      transcript: (payload.text ?? payload.transcript ?? '').trim(),
       detectedLanguageCode: payload.detected_language_code,
     }
   }
